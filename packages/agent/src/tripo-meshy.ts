@@ -78,10 +78,11 @@ import { VoxaPartStore } from "./voxa-part-store.js";
 
 export const DEFAULT_TRIPO_BASE_URL = "https://openapi.tripo3d.ai/v3";
 export const DEFAULT_TRIPO_MODEL = "v3.0-20250812";
-export const DEFAULT_MESHY_BASE_URL = "https://api.meshy.ai/openapi/v1";
-export const DEFAULT_MESHY_MODEL = "meshy-6";
+export const DEFAULT_MESHY_BASE_URL = "https://api.meshy.ai/openapi/v2";
+export const DEFAULT_MESHY_MODEL = "latest";
 export const DEFAULT_MODEL3D_MAX_BYTES = MAX_MODEL3D_FILE_BYTES;
 
+const MESHY_USER_AGENT = "VoxaGame/0.3.13";
 const MAX_REFERENCE_IMAGE_BYTES = 16 * 1024 * 1024; // 16 MiB
 const DEFAULT_HTTP_TIMEOUT_MS = 60_000;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 180_000;
@@ -231,7 +232,7 @@ export interface GenerateModel3dWithJournalParams {
   maxPollAttempts?: number;
   maxWaitMs?: number;
   maxBytes?: number;
-  /** For Meshy v2 text-to-3d when texture=true, automatically run stage-2 refine (default true). */
+  /** Whether to refine a legacy Meshy preview task when resuming it (default true). */
   meshyRefine?: boolean;
   /** Skip local zero-Blender WASM post-processing (defaults to false). */
   skipLocalOptimization?: boolean;
@@ -602,6 +603,10 @@ function resolveMeshyV1Base(baseUrl: string): string {
   return baseUrl.replace(/\/v2$/i, "/v1");
 }
 
+function resolveMeshyHeaders(baseUrl: string, apiKey: string | undefined): Record<string, string> {
+  return { ...resolveAuthHeader(baseUrl, apiKey, "Meshy"), "User-Agent": MESHY_USER_AGENT };
+}
+
 export const MESHY_V2_MAX_ANIMATION_ACTIONS = 10;
 export const TRIPO_V3_MAX_ANIMATION_ACTIONS = 5;
 
@@ -947,14 +952,15 @@ export async function submitMeshyModel3dJob(
   const provider = cfg.providerId ?? req.providerId ?? "meshy";
   const fetchFn = cfg.fetchImpl ?? fetch;
   const timeoutMs = cfg.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
-  const authHeaders = resolveAuthHeader(baseUrl, cfg.apiKey, "Meshy");
-
-  const smartTopology = model === "meshy-t2" || model === "meshy-t2.5";
+  const headers = resolveMeshyHeaders(baseUrl, cfg.apiKey);
+  const v2Base = resolveMeshyV2Base(baseUrl);
   const geometry = {
     ai_model: model,
-    ...(smartTopology ? { model_type: "smart-topology" } : { should_remesh: true }),
+    should_remesh: true,
     topology: "triangle",
     ...(req.targetPolycount !== undefined ? { target_polycount: req.targetPolycount } : {}),
+    should_texture: req.texture,
+    ...(req.texture ? { texture_model: "meshy-7", enable_pbr: req.pbr } : {}),
   };
 
   if (req.mode === "image-to-3d") {
@@ -967,20 +973,17 @@ export async function submitMeshyModel3dJob(
       });
     }
     const decoded = decodeReferenceImage(req.referenceImage, cfg.apiKey);
-    const v1Base = resolveMeshyV1Base(baseUrl);
     const body: Record<string, unknown> = {
       image_url: `data:${decoded.mimeType};base64,${decoded.base64}`,
       ...geometry,
-      should_texture: req.texture,
-      enable_pbr: req.texture && req.pbr,
     };
     const res = await fetchJsonSafe(
       fetchFn,
-      `${v1Base}/image-to-3d`,
+      `${v2Base}/image-to-3d`,
       {
         method: "POST",
         headers: {
-          ...authHeaders,
+          ...headers,
           "Content-Type": "application/json",
           Accept: "application/json",
         },
@@ -1003,12 +1006,10 @@ export async function submitMeshyModel3dJob(
         ...(cfg.apiKey !== undefined ? { apiKey: cfg.apiKey } : {}),
       });
     }
-    return { providerJobId: `image:${taskId}`, provider, model };
+    return { providerJobId: taskId, provider, model };
   }
 
-  const v2Base = resolveMeshyV2Base(baseUrl);
   const body: Record<string, unknown> = {
-    mode: "preview",
     prompt: clampProviderPrompt(req.prompt, MAX_MESHY_PROMPT_CHARS),
     ...geometry,
   };
@@ -1018,7 +1019,7 @@ export async function submitMeshyModel3dJob(
     {
       method: "POST",
       headers: {
-        ...authHeaders,
+        ...headers,
         "Content-Type": "application/json",
         Accept: "application/json",
       },
@@ -1026,14 +1027,14 @@ export async function submitMeshyModel3dJob(
       signal: combineSignal(signal, timeoutMs),
     },
     cfg.apiKey,
-    "Meshy text-to-3d preview",
+    "Meshy text-to-3d",
   );
   if (!res.ok) {
-    throwMeshyHttpError(res, cfg.apiKey, "text-to-3d preview");
+    throwMeshyHttpError(res, cfg.apiKey, "text-to-3d");
   }
   const taskId = safeTaskId(extractMeshyTaskId(res.parsed), cfg.apiKey, cfg.diagnosticSecrets);
   if (!taskId) {
-    throw new Model3dProviderError("Meshy text-to-3d preview response missing task ID", {
+    throw new Model3dProviderError("Meshy text-to-3d response missing task ID", {
       category: "protocol",
       confirmedNotExecuted: false,
       retryable: false,
@@ -1041,7 +1042,7 @@ export async function submitMeshyModel3dJob(
       ...(cfg.apiKey !== undefined ? { apiKey: cfg.apiKey } : {}),
     });
   }
-  return { providerJobId: `preview:${taskId}`, provider, model };
+  return { providerJobId: taskId, provider, model };
 }
 
 export async function submitMeshyRefineTask(
@@ -1064,7 +1065,7 @@ export async function submitMeshyRefineTask(
   const provider = cfg.providerId ?? "meshy";
   const fetchFn = cfg.fetchImpl ?? fetch;
   const timeoutMs = cfg.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
-  const authHeaders = resolveAuthHeader(baseUrl, cfg.apiKey, "Meshy");
+  const authHeaders = resolveMeshyHeaders(baseUrl, cfg.apiKey);
 
   const res = await fetchJsonSafe(
     fetchFn,
@@ -1117,34 +1118,17 @@ export async function pollMeshyModel3dJob(
     });
   }
   const baseUrl = normalizeBaseUrl(cfg.baseUrl ?? DEFAULT_MESHY_BASE_URL);
-  const v1Base = resolveMeshyV1Base(baseUrl);
   const v2Base = resolveMeshyV2Base(baseUrl);
   const fetchFn = cfg.fetchImpl ?? fetch;
   const timeoutMs = cfg.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
-  const authHeaders = resolveAuthHeader(baseUrl, cfg.apiKey, "Meshy");
-
-  let endpointUrl: string;
-  if (trimmed.startsWith("preview:")) {
-    const rawId = trimmed.slice("preview:".length);
-    endpointUrl = `${v2Base}/text-to-3d/${encodeURIComponent(rawId)}`;
-  } else if (trimmed.startsWith("refine:")) {
-    const rawId = trimmed.slice("refine:".length);
-    endpointUrl = `${v2Base}/text-to-3d/${encodeURIComponent(rawId)}`;
-  } else if (trimmed.startsWith("image:")) {
-    const rawId = trimmed.slice("image:".length);
-    endpointUrl = `${v1Base}/image-to-3d/${encodeURIComponent(rawId)}`;
-  } else if (opts?.mode === "image-to-3d") {
-    endpointUrl = `${v1Base}/image-to-3d/${encodeURIComponent(trimmed)}`;
-  } else {
-    endpointUrl = `${v2Base}/text-to-3d/${encodeURIComponent(trimmed)}`;
-  }
+  const headers = resolveMeshyHeaders(baseUrl, cfg.apiKey);
 
   const res = await fetchJsonSafe(
     fetchFn,
-    endpointUrl,
+    `${v2Base}/tasks/${encodeURIComponent(stripMeshyTaskPrefix(trimmed))}`,
     {
       method: "GET",
-      headers: { ...authHeaders, Accept: "application/json" },
+      headers: { ...headers, Accept: "application/json" },
       signal: combineSignal(opts?.signal, timeoutMs),
     },
     cfg.apiKey,
@@ -1168,8 +1152,9 @@ export async function pollMeshyModel3dJob(
   const progressPct = clampProgressPct(rec.progress);
 
   if (statusUpper === "SUCCEEDED" || statusUpper === "COMPLETED") {
-    const modelUrls = asRecord(rec.model_urls);
-    const downloadUrl = pickUrlString(modelUrls?.glb);
+    const output = asRecord(rec.output);
+    const downloadUrl = pickUrlString(asRecord(output?.model_urls)?.glb) ??
+      pickUrlString(asRecord(rec.model_urls)?.glb);
     if (!downloadUrl) {
       return Model3dJobPollResultSchema.parse({
         status: "unknown_outcome",
@@ -2794,7 +2779,11 @@ function model3dEndpointFingerprint(config: Model3dProviderConfig): string {
 }
 
 export function matchesModel3dResumeEndpoint(config: Model3dProviderConfig, job: MediaJobRecord): boolean {
-  return !job.model3dResume || model3dEndpointFingerprint(config) === job.model3dResume.endpointFingerprint;
+  if (!job.model3dResume || model3dEndpointFingerprint(config) === job.model3dResume.endpointFingerprint) return true;
+  if (config.protocol !== "meshy-3d") return false;
+  const url = (config.baseUrl ?? DEFAULT_MESHY_BASE_URL).trim().replace(/\/+$/, "");
+  return model3dEndpointFingerprint({ ...config, baseUrl: resolveMeshyV1Base(url) }) ===
+    job.model3dResume.endpointFingerprint;
 }
 
 function jobIdentity(job: MediaJobRecord, config?: Model3dProviderConfig) {

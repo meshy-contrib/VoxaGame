@@ -400,8 +400,7 @@ describe("Provider Registry Extensions (elevenlabs, tripo, meshy)", () => {
       "tripo:v3.0-20250812",
       "tripo:v3.1-20260211",
       "tripo:P2-20260801",
-      "meshy:meshy-6",
-      "meshy:meshy-7",
+      "meshy:latest",
       "meshy:meshy-t2.5",
     ]);
     expect(connected.resolvedDefaults.model3d).toMatchObject({
@@ -481,7 +480,7 @@ describe("Provider Registry Extensions (elevenlabs, tripo, meshy)", () => {
     });
     expect(customStatus.resolvedDefaults.model3d).toMatchObject({
       providerId: "local-media-gw",
-      modelId: "meshy-6",
+      modelId: "latest",
       protocol: "meshy-3d",
     });
   });

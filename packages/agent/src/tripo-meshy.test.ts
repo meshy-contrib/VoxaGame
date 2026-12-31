@@ -271,10 +271,10 @@ describe("Tripo 3D V3 wire contract", () => {
   });
 });
 
-describe("Meshy v2 text-to-3d & v1 image-to-3d wire contracts", () => {
-  it("swaps /v1 to /v2 for text-to-3d preview and runs stage-2 refine when texture=true", async () => {
+describe("Meshy v2 generation and task polling wire contracts", () => {
+  it("submits one textured v2 text task even with an existing v1 base URL", async () => {
     const glbBytes = makeTinyGlb(48);
-    const seenRequests: Array<{ method: string; url: string; body?: unknown; auth: string | null }> = [];
+    const seenRequests: Array<{ method: string; url: string; body?: unknown; auth: string | null; userAgent: string | null }> = [];
     const journal = new InMemoryMediaJobJournal();
 
     const fetchImpl: typeof fetch = vi.fn(async (input, init) => {
@@ -282,36 +282,20 @@ describe("Meshy v2 text-to-3d & v1 image-to-3d wire contracts", () => {
       const method = init?.method ?? "GET";
       const headers = new Headers(init?.headers);
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-      seenRequests.push({ method, url, body, auth: headers.get("authorization") });
+      seenRequests.push({ method, url, body, auth: headers.get("authorization"), userAgent: headers.get("user-agent") });
 
       if (method === "POST" && url === "https://api.meshy.ai/openapi/v2/text-to-3d") {
-        const rec = body as Record<string, unknown>;
-        if (rec.mode === "preview") {
-          return jsonResponse({ result: "meshy-prev-1" });
-        }
-        if (rec.mode === "refine") {
-          expect(rec.preview_task_id).toBe("meshy-prev-1");
-          expect(rec.enable_pbr).toBe(true);
-          return jsonResponse({ result: "meshy-ref-2" });
-        }
+        return jsonResponse({ id: "meshy-text-1" }, 202);
       }
-      if (method === "GET" && url === "https://api.meshy.ai/openapi/v2/text-to-3d/meshy-prev-1") {
+      if (method === "GET" && url === "https://api.meshy.ai/openapi/v2/tasks/meshy-text-1") {
         return jsonResponse({
-          id: "meshy-prev-1",
+          id: "meshy-text-1",
           status: "SUCCEEDED",
           progress: 100,
-          model_urls: { glb: "https://assets.meshy.ai/preview.glb" },
+          output: { model_urls: { glb: "https://assets.meshy.ai/textured-pbr.glb?X-Amz-Signature=abc" } },
         });
       }
-      if (method === "GET" && url === "https://api.meshy.ai/openapi/v2/text-to-3d/meshy-ref-2") {
-        return jsonResponse({
-          id: "meshy-ref-2",
-          status: "SUCCEEDED",
-          progress: 100,
-          model_urls: { glb: "https://assets.meshy.ai/refined-pbr.glb?X-Amz-Signature=abc" },
-        });
-      }
-      if (method === "GET" && url.startsWith("https://assets.meshy.ai/refined-pbr.glb")) {
+      if (method === "GET" && url.startsWith("https://assets.meshy.ai/textured-pbr.glb")) {
         // CDN request MUST NOT carry Authorization header!
         expect(headers.get("authorization")).toBeNull();
         return new Response(new Uint8Array(glbBytes), {
@@ -326,7 +310,7 @@ describe("Meshy v2 text-to-3d & v1 image-to-3d wire contracts", () => {
       projectId: "proj-meshy",
       config: {
         protocol: "meshy-3d",
-        baseUrl: DEFAULT_MESHY_BASE_URL,
+        baseUrl: DEFAULT_MESHY_BASE_URL.replace(/v2$/, "v1"),
         apiKey: "msy_test_secret_12345678",
         fetchImpl,
       },
@@ -347,25 +331,46 @@ describe("Meshy v2 text-to-3d & v1 image-to-3d wire contracts", () => {
 
     expect(result.outcome.outcome).toBe("completed");
     if (result.outcome.outcome === "completed") {
-      expect(result.outcome.providerJobId).toBe("refine:meshy-ref-2");
+      expect(result.outcome.providerJobId).toBe("meshy-text-1");
       expect(Buffer.from(result.outcome.bytes)).toEqual(glbBytes);
     }
     expect(result.localPath).toBe("assets/models/lantern.glb");
-    expect(result.job).toMatchObject({ previewProviderJobId: "preview:meshy-prev-1", refineProviderJobId: "refine:meshy-ref-2" });
+    expect(result.job.providerJobId).toBe("meshy-text-1");
     expect(seenRequests[0]?.url).toBe("https://api.meshy.ai/openapi/v2/text-to-3d");
     expect(seenRequests[0]?.body).toEqual({
-      mode: "preview",
       prompt: "medieval stone lantern",
       ai_model: DEFAULT_MESHY_MODEL,
       target_polycount: 10_000,
       topology: "triangle",
       should_remesh: true,
+      should_texture: true,
+      texture_model: "meshy-7",
+      enable_pbr: true,
     });
-    expect(journal.events).toContain("submitted:preview:meshy-prev-1");
-    expect(journal.events).toContain("submitted:refine:meshy-ref-2");
+    expect(seenRequests.map(({ method }) => method)).toEqual(["POST", "GET", "GET"]);
+    expect(seenRequests.slice(0, 2).map(({ userAgent }) => userAgent)).toEqual(["VoxaGame/0.3.13", "VoxaGame/0.3.13"]);
+    expect(journal.events).toContain("submitted:meshy-text-1");
   });
 
-  it("submits Meshy v1 image-to-3d with data URL and polls v1 endpoint", async () => {
+  it("submits a v2 text mesh without sending texture or preview parameters", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({ id: "mesh-only" }, 202));
+    const cfg = { protocol: "meshy-3d" as const, apiKey: "mock-key", fetchImpl };
+    await expect(submitMeshyModel3dJob(cfg, { ...terrainRequest, texture: false })).resolves.toEqual({
+      providerJobId: "mesh-only", provider: "meshy", model: "latest",
+    });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe("https://api.meshy.ai/openapi/v2/text-to-3d");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      prompt: terrainRequest.prompt,
+      ai_model: "latest",
+      topology: "triangle",
+      should_remesh: true,
+      should_texture: false,
+    });
+  });
+
+  it("submits Meshy v2 image-to-3d with a data URL and polls the unified endpoint", async () => {
     let submittedUrl = "";
     let submittedBody: Record<string, unknown> | null = null;
     let polledUrl = "";
@@ -375,14 +380,14 @@ describe("Meshy v2 text-to-3d & v1 image-to-3d wire contracts", () => {
       if (init?.method === "POST") {
         submittedUrl = url;
         submittedBody = JSON.parse(String(init.body));
-        return jsonResponse({ result: "meshy-img-9" });
+        return jsonResponse({ id: "meshy-img-9" }, 202);
       }
       polledUrl = url;
       return jsonResponse({
         id: "meshy-img-9",
         status: "SUCCEEDED",
         progress: 100,
-        model_urls: { glb: "https://assets.meshy.ai/img-model.glb" },
+        output: { model_urls: { glb: "https://assets.meshy.ai/img-model.glb" } },
       });
     });
 
@@ -406,21 +411,49 @@ describe("Meshy v2 text-to-3d & v1 image-to-3d wire contracts", () => {
       pbr: false,
       rig: false,
     });
-    expect(sub.providerJobId).toBe("image:meshy-img-9");
-    expect(submittedUrl).toBe("https://api.meshy.ai/openapi/v1/image-to-3d");
+    expect(sub.providerJobId).toBe("meshy-img-9");
+    expect(submittedUrl).toBe("https://api.meshy.ai/openapi/v2/image-to-3d");
     expect(submittedBody).not.toBeNull();
     const parsedBody = submittedBody as unknown as Record<string, unknown>;
     expect(String(parsedBody.image_url)).toMatch(/^data:image\/png;base64,/);
+    expect(parsedBody.ai_model).toBe("latest");
+    expect(parsedBody).not.toHaveProperty("model_type");
     expect(parsedBody.should_texture).toBe(true);
+    expect(parsedBody.texture_model).toBe("meshy-7");
     expect(parsedBody.enable_pbr).toBe(false);
     expect(parsedBody.target_polycount).toBe(6000);
     expect(parsedBody.should_remesh).toBe(true);
     expect(parsedBody.topology).toBe("triangle");
 
     const poll = await pollMeshyModel3dJob(cfg, sub.providerJobId);
-    expect(polledUrl).toBe("https://api.meshy.ai/openapi/v1/image-to-3d/meshy-img-9");
+    expect(polledUrl).toBe("https://api.meshy.ai/openapi/v2/tasks/meshy-img-9");
     expect(poll.status).toBe("completed");
     expect(poll.downloadUrl).toBe("https://assets.meshy.ai/img-model.glb");
+  });
+
+  it.each(["preview", "refine", "image"])("polls a legacy %s ID through the unified endpoint", async (prefix) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({
+      status: "SUCCEEDED",
+      output: { model_urls: { glb: "https://assets.meshy.ai/v2.glb" } },
+      model_urls: { glb: "https://assets.meshy.ai/legacy.glb" },
+    }));
+    const cfg = { protocol: "meshy-3d" as const, apiKey: "mock-key", fetchImpl };
+    const providerJobId = `${prefix}:old-task`;
+    await expect(pollMeshyModel3dJob(cfg, providerJobId)).resolves.toMatchObject({
+      status: "completed", providerJobId, downloadUrl: "https://assets.meshy.ai/v2.glb",
+    });
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe("https://api.meshy.ai/openapi/v2/tasks/old-task");
+  });
+
+  it("falls back to the legacy GLB field and reports a missing result separately", async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ status: "SUCCEEDED", output: null, model_urls: { glb: "https://assets.meshy.ai/legacy.glb" } }))
+      .mockResolvedValueOnce(jsonResponse({ status: "SUCCEEDED", output: null }));
+    const cfg = { protocol: "meshy-3d" as const, apiKey: "mock-key", fetchImpl };
+    await expect(pollMeshyModel3dJob(cfg, "legacy")).resolves.toMatchObject({
+      status: "completed", downloadUrl: "https://assets.meshy.ai/legacy.glb",
+    });
+    await expect(pollMeshyModel3dJob(cfg, "missing")).resolves.toMatchObject({ status: "unknown_outcome" });
   });
 
   it("supports direct unprefixed Meshy task IDs and maps FAILED/EXPIRED statuses", async () => {
@@ -437,12 +470,12 @@ describe("Meshy v2 text-to-3d & v1 image-to-3d wire contracts", () => {
 
     const cfg = { protocol: "meshy-3d" as const, apiKey: "msy_direct_key_1234", fetchImpl };
     const r1 = await pollMeshyModel3dJob(cfg, "raw-task-42");
-    expect(seenUrls[0]).toBe("https://api.meshy.ai/openapi/v2/text-to-3d/raw-task-42");
+    expect(seenUrls[0]).toBe("https://api.meshy.ai/openapi/v2/tasks/raw-task-42");
     expect(r1.status).toBe("failed");
     expect(r1.errorMessage).toContain("geometry failed");
 
     const r2 = await pollMeshyModel3dJob(cfg, "raw-img-99", { mode: "image-to-3d" });
-    expect(seenUrls[1]).toBe("https://api.meshy.ai/openapi/v1/image-to-3d/raw-img-99");
+    expect(seenUrls[1]).toBe("https://api.meshy.ai/openapi/v2/tasks/raw-img-99");
     expect(r2.status).toBe("failed");
   });
 });
@@ -846,27 +879,30 @@ it("claims Meshy refine across SQLite connections before POST and preserves ambi
   const fetchImpl: typeof fetch = vi.fn(async (_url, init) => {
     if (init?.method === "POST") {
       posts++;
-      const body = JSON.parse(String(init.body)) as { mode: string };
-      if (body.mode === "preview") return jsonResponse({ result: "preview-id" });
+      expect(JSON.parse(String(init.body))).toMatchObject({ mode: "refine", preview_task_id: "preview-id" });
       const claimed = journals[1]!.getJobByOperationId("mesh-project", "model3d", terrainRequest.idempotencyKey);
       expect(claimed).toMatchObject({ status: "claimed", previewProviderJobId: "preview:preview-id", providerJobId: null });
       await refineGate;
       throw new DOMException("Refine response timed out", "TimeoutError");
     }
+    expect(String(_url)).toBe("https://api.meshy.ai/openapi/v2/tasks/preview-id");
     if (++previewPolls === 1) firstPolling();
     await previewGate;
     return jsonResponse({ status: "SUCCEEDED", model_urls: { glb: "https://cdn.example.test/pre.glb?signature=private-preview" } });
   });
   const cfg = { protocol: "meshy-3d" as const, apiKey: "mock-key", fetchImpl };
   const progress = vi.fn();
-  const run = (journal: MediaJobJournal) => generateModel3dWithJournal({
-    projectId: "mesh-project", config: cfg, request: terrainRequest, journal, onProgress: progress,
-  });
+  const oldConfig = { ...cfg, baseUrl: "https://api.meshy.ai/openapi/v1" };
+  const legacyParams = {
+    projectId: "mesh-project", config: oldConfig, request: terrainRequest, journal: journals[0]!,
+  };
 
   try {
-    const first = run(journals[0]!);
+    const { claim } = claimModel3dSubmission(legacyParams);
+    journals[0]!.recordRemoteSubmitted(claim.job.jobId, { providerJobId: "preview:preview-id", expectedVersion: claim.job.version });
+    const first = resumeModel3dWithJournal({ journal: journals[0]!, onProgress: progress }, claim.job.jobId, cfg);
     await startedPolling;
-    const second = await run(journals[1]!);
+    const second = await resumeModel3dWithJournal({ journal: journals[1]! }, claim.job.jobId, cfg);
     expect(second.outcome.outcome).toBe("pending");
     expect(previewPolls).toBe(1);
     releasePreview();
@@ -877,14 +913,14 @@ it("claims Meshy refine across SQLite connections before POST and preserves ambi
       previewProviderJobId: "preview:preview-id", refineProviderJobId: null, providerJobId: null,
     });
     expect(JSON.stringify(progress.mock.calls)).not.toContain("private-preview");
-    expect(posts).toBe(2); // One preview and one refine.
+    expect(posts).toBe(1); // Only the legacy refine; the preview was already submitted.
     for (const journal of journals) journal.close();
     const reopened = new MediaJobJournal(dbPath);
     journals.push(reopened);
     expect((await resumeModel3dWithJournal({ journal: reopened }, ambiguous.job.jobId, cfg)).outcome.outcome)
       .toBe("unknown_outcome");
-    expect((await run(reopened)).outcome.outcome).toBe("unknown_outcome");
-    expect(posts).toBe(2);
+    expect((await generateModel3dWithJournal({ ...legacyParams, journal: reopened })).outcome.outcome).toBe("unknown_outcome");
+    expect(posts).toBe(1);
     expect(previewPolls).toBe(1);
   } finally {
     releasePreview();
@@ -952,8 +988,8 @@ it.each(["meshy-t2", "meshy-t2.5"])("uses Smart Topology for %s in both Meshy mo
   expect(fetchImpl).toHaveBeenCalledTimes(2);
   for (const [, init] of fetchImpl.mock.calls) {
     const body = JSON.parse(String(init?.body));
-    expect(body).toMatchObject({ ai_model: modelId, model_type: "smart-topology", topology: "triangle" });
-    expect(body).not.toHaveProperty("should_remesh");
+    expect(body).toMatchObject({ ai_model: modelId, should_remesh: true, topology: "triangle" });
+    expect(body).not.toHaveProperty("model_type");
     expect(body).not.toHaveProperty("decimation_mode");
   }
 });
@@ -1043,7 +1079,7 @@ it("accepts detailed 3D prompts longer than 1024 chars and clamps safely per pro
       { protocol: "meshy-3d", apiKey: "meshy-key", fetchImpl: meshyFetch },
       { ...terrainRequest, idempotencyKey: "meshy-long-op", prompt: longPrompt },
     ),
-  ).resolves.toMatchObject({ providerJobId: "preview:meshy-long-1" });
+  ).resolves.toMatchObject({ providerJobId: "meshy-long-1" });
   expect(meshySentPrompt.length).toBeGreaterThan(400);
   expect(meshySentPrompt.length).toBeLessThanOrEqual(600);
 });
@@ -1279,7 +1315,7 @@ describe("Multi-clip cloud animation (Meshy v2 / Tripo v3) & durable task-ID rec
       if (url === "https://api.meshy.ai/openapi/v2/text-to-3d" && method === "POST") {
         return jsonResponse({ result: "m-gen-dur" });
       }
-      if (url === "https://api.meshy.ai/openapi/v2/text-to-3d/m-gen-dur") {
+      if (url === "https://api.meshy.ai/openapi/v2/tasks/m-gen-dur") {
         return jsonResponse({ status: "SUCCEEDED", model_urls: { glb: "https://cdn.meshy.ai/base-dur.glb" } });
       }
       if (url === "https://cdn.meshy.ai/base-dur.glb") {
@@ -1541,7 +1577,7 @@ describe("Multi-clip cloud animation (Meshy v2 / Tripo v3) & durable task-ID rec
       }
       if (scenario === "meshy-animation") {
         if (url.pathname === "/openapi/v2/text-to-3d") return jsonResponse({ result: "mesh-base" });
-        if (url.pathname === "/openapi/v2/text-to-3d/mesh-base") {
+        if (url.pathname === "/openapi/v2/tasks/mesh-base") {
           return jsonResponse({ status: "SUCCEEDED", model_urls: { glb: "https://cdn.example.com/base.glb" } });
         }
         if (url.pathname === "/openapi/v2/rigging") return jsonResponse({ id: "rig-known" });

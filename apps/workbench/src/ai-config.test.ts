@@ -15,6 +15,15 @@ import {
   resolveEffectiveImageModel,
 } from "./ai-config.js";
 
+it("offers current Meshy geometry models in the Workbench fallback catalog", () => {
+  const fallback = buildFallbackMediaCapabilities(DEFAULT_AI_SETTINGS, ["meshy"]);
+  expect(fallback.providers.find((provider) => provider.id === "meshy")).toMatchObject({
+    baseUrl: "https://api.meshy.ai/openapi/v2",
+    model3dProtocol: "meshy-3d",
+    model3dModels: ["latest", "meshy-t2.5"],
+  });
+});
+
 describe("ai-config — Single-Source Refreshed Image Models, Retired Migration & Custom Endpoint Preservation", () => {
   it("aligns pre-connect fallback catalog and custom protocol defaults 1:1 with single-source protocol catalog with zero retired stock IDs", () => {
     const fallback = buildFallbackMediaCapabilities(DEFAULT_AI_SETTINGS, ["openai", "google", "openrouter"]);

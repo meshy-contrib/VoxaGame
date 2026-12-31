@@ -785,7 +785,7 @@ function getDefaultCustomMusicModels(proto: MusicAdapterProtocol): string[] {
 
 function getDefaultCustomModel3dModels(proto: Model3dAdapterProtocol): string[] {
   if (proto === "voxa-3d-mcp") return ["textured"];
-  if (proto === "meshy-3d") return ["meshy-6"];
+  if (proto === "meshy-3d") return ["latest"];
   return ["v3.0-20250812"];
 }
 
@@ -976,12 +976,12 @@ const FALLBACK_BUILTIN_PROVIDERS: readonly BuiltinFallbackProviderSpec[] = [
     kind: "byok-cloud",
     requiresSecret: true,
     capabilities: ["model3d"],
-    baseUrl: "https://api.meshy.ai/openapi/v1",
+    baseUrl: "https://api.meshy.ai/openapi/v2",
     model3dProtocol: "meshy-3d",
     llmModels: [],
     imageModels: [],
     speechModels: [],
-    model3dModels: ["meshy-6", "meshy-7", "meshy-t2.5"],
+    model3dModels: ["latest", "meshy-t2.5"],
   },
   {
     id: "codex-cli",

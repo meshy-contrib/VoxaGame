@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MediaJobJournal } from "@pressmake/core";
 import { Model3dGenerationRequestSchema, Model3dResumeSettingsSchema } from "@pressmake/protocol";
 import {
-  DEFAULT_MESHY_BASE_URL,
   DEFAULT_TRIPO_BASE_URL,
   generateModel3dWithJournal,
   resumeModel3dWithJournal,
@@ -91,7 +90,7 @@ describe("Cloud 3D auto-rigging & motion retargeting (Meshy & Tripo)", () => {
     const fetchImpl: typeof fetch = vi.fn(async (input, init) => {
       const url = String(input);
       if (url.endsWith("/text-to-3d") && init?.method === "POST") return jsonResponse({ result: "preview-1" });
-      if (url.endsWith("/text-to-3d/preview-1")) {
+      if (url.endsWith("/tasks/preview-1")) {
         return jsonResponse({ status: "SUCCEEDED", model_urls: { glb: "https://cdn.meshy.ai/base.glb" } });
       }
       if (url === "https://cdn.meshy.ai/base.glb") return new Response(new Uint8Array(baseGlb));
@@ -123,8 +122,8 @@ describe("Cloud 3D auto-rigging & motion retargeting (Meshy & Tripo)", () => {
     expect(rigPosts).toBe(1);
   });
 
-  it("runs Meshy preview -> refine -> /v1/rigging and downloads rigged_character_glb_url", async () => {
-    const baseGlb = makeNamedGlb("MESHY_BASE_REFINE");
+  it("rigs a one-call Meshy text task through /v1/rigging and downloads rigged_character_glb_url", async () => {
+    const baseGlb = makeNamedGlb("MESHY_BASE_TEXTURED");
     const riggedGlb = makeNamedGlb("MESHY_RIGGED_HERO");
     const calls: Array<{ url: string; method: string; body: unknown }> = [];
     const saved = new Map<string, Uint8Array>();
@@ -135,27 +134,21 @@ describe("Cloud 3D auto-rigging & motion retargeting (Meshy & Tripo)", () => {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
       calls.push({ url, method, body });
 
-      if (url === "https://api.meshy.ai/openapi/v2/text-to-3d" && body?.mode === "preview") {
-        return jsonResponse({ result: "m-prev-1" });
+      if (url === "https://api.meshy.ai/openapi/v2/text-to-3d") {
+        expect(body.mode).toBeUndefined();
+        return jsonResponse({ id: "m-text-1" }, 202);
       }
-      if (url === "https://api.meshy.ai/openapi/v2/text-to-3d/m-prev-1") {
-        return jsonResponse({ status: "SUCCEEDED", model_urls: { glb: "https://cdn.meshy.ai/prev.glb" } });
-      }
-      if (url === "https://api.meshy.ai/openapi/v2/text-to-3d" && body?.mode === "refine") {
-        expect(body.preview_task_id).toBe("m-prev-1");
-        return jsonResponse({ result: "m-ref-1" });
-      }
-      if (url === "https://api.meshy.ai/openapi/v2/text-to-3d/m-ref-1") {
-        return jsonResponse({ status: "SUCCEEDED", model_urls: { glb: "https://cdn.meshy.ai/base.glb" } });
+      if (url === "https://api.meshy.ai/openapi/v2/tasks/m-text-1") {
+        return jsonResponse({ status: "SUCCEEDED", output: { model_urls: { glb: "https://cdn.meshy.ai/base.glb" } } });
       }
       if (url === "https://cdn.meshy.ai/base.glb") {
         return new Response(new Uint8Array(baseGlb), { status: 200 });
       }
-      if (url === `${DEFAULT_MESHY_BASE_URL}/rigging`) {
-        expect(body).toEqual({ input_task_id: "m-ref-1" });
+      if (url === "https://api.meshy.ai/openapi/v1/rigging") {
+        expect(body).toEqual({ input_task_id: "m-text-1" });
         return jsonResponse({ result: "m-rig-1" });
       }
-      if (url === `${DEFAULT_MESHY_BASE_URL}/rigging/m-rig-1`) {
+      if (url === "https://api.meshy.ai/openapi/v1/rigging/m-rig-1") {
         return jsonResponse({
           status: "SUCCEEDED",
           result: {
@@ -228,10 +221,10 @@ describe("Cloud 3D auto-rigging & motion retargeting (Meshy & Tripo)", () => {
     const walkGlb = makeNamedGlb("MESHY_WALK_ANIM");
     const fetchImpl: typeof fetch = vi.fn(async (input) => {
       const url = String(input);
-      if (url === `${DEFAULT_MESHY_BASE_URL}/rigging`) {
+      if (url === "https://api.meshy.ai/openapi/v1/rigging") {
         return jsonResponse({ result: "m-rig-walk" });
       }
-      if (url === `${DEFAULT_MESHY_BASE_URL}/rigging/m-rig-walk`) {
+      if (url === "https://api.meshy.ai/openapi/v1/rigging/m-rig-walk") {
         return jsonResponse({
           status: "SUCCEEDED",
           result: {
@@ -269,20 +262,20 @@ describe("Cloud 3D auto-rigging & motion retargeting (Meshy & Tripo)", () => {
         if (url === "https://api.meshy.ai/openapi/v2/text-to-3d") {
           return jsonResponse({ result: "m-prev-fb" });
         }
-        if (url === "https://api.meshy.ai/openapi/v2/text-to-3d/m-prev-fb") {
+        if (url === "https://api.meshy.ai/openapi/v2/tasks/m-prev-fb") {
           return jsonResponse({ status: "SUCCEEDED", model_urls: { glb: "https://cdn.meshy.ai/spider.glb" } });
         }
         if (url === "https://cdn.meshy.ai/spider.glb") {
           return new Response(new Uint8Array(baseGlb), { status: 200 });
         }
-        if (url === `${DEFAULT_MESHY_BASE_URL}/rigging`) {
+        if (url === "https://api.meshy.ai/openapi/v1/rigging") {
           expect(body).toEqual({ input_task_id: "m-prev-fb" });
           if (failureMode === "http-422") {
             return jsonResponse({ message: `Non-humanoid mesh cannot auto-rig ${secret}` }, 422);
           }
           return jsonResponse({ result: "m-rig-fail" });
         }
-        if (url === `${DEFAULT_MESHY_BASE_URL}/rigging/m-rig-fail`) {
+        if (url === "https://api.meshy.ai/openapi/v1/rigging/m-rig-fail") {
           return jsonResponse({
             status: "FAILED",
             task_error: { message: "Skeleton detection failed for non-humanoid spider" },
@@ -590,7 +583,7 @@ describe("Cloud 3D auto-rigging & motion retargeting (Meshy & Tripo)", () => {
       const url = String(input);
       meshyCalls.push(url);
       if (url.endsWith("/v2/text-to-3d")) return jsonResponse({ result: "m-static-1" });
-      if (url.endsWith("/v2/text-to-3d/m-static-1")) {
+      if (url.endsWith("/v2/tasks/m-static-1")) {
         return jsonResponse({ status: "SUCCEEDED", model_urls: { glb: "https://cdn.meshy.ai/prop.glb" } });
       }
       if (url === "https://cdn.meshy.ai/prop.glb") return new Response(new Uint8Array(meshyGlb), { status: 200 });

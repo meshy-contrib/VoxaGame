@@ -12,6 +12,7 @@ import {
   DEFAULT_ELEVENLABS_SFX_MODEL,
   DEFAULT_MAX_AUDIO_RATE_LIMIT_RETRIES,
   DEFAULT_MAX_AUDIO_RETRY_AFTER_MS,
+  DEFAULT_MESHY_MODEL,
   DEFAULT_MINIMAX_VOICE_ID,
   DEFAULT_VOXA_MODEL,
   VOXA_3D_PHASE_MESSAGES,
@@ -918,7 +919,7 @@ export class DesktopMediaExecutor {
         provider.model3dProtocol === "voxa-3d-mcp"
           ? DEFAULT_VOXA_MODEL
           : provider.model3dProtocol === "meshy-3d"
-            ? "meshy-6"
+            ? DEFAULT_MESHY_MODEL
             : "v3.0-20250812";
       const normalizedModel =
         cleanModelId && provider.model3dProtocol === "voxa-3d-mcp"

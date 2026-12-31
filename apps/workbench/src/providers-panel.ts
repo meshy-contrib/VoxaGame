@@ -1763,7 +1763,7 @@ export function createProvidersPanel(
     model3dModelsInput.className = "text-field";
     model3dModelsInput.type = "text";
     model3dModelsInput.value = (customCfg?.model3dModels ?? []).join(", ");
-    model3dModelsInput.placeholder = tr("例如：textured, v3.0-20250812, meshy-6", "e.g. textured, v3.0-20250812, meshy-6");
+    model3dModelsInput.placeholder = tr("例如：textured, v3.0-20250812, latest", "e.g. textured, v3.0-20250812, latest");
     model3dModelsLbl.append(model3dModelsSp, model3dModelsInput);
     model3dGrid.append(model3dProtoLbl, model3dModelsLbl);
     drawer.appendChild(model3dGrid);

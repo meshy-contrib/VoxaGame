@@ -291,12 +291,12 @@ export const BUILTIN_PROVIDER_DEFINITIONS: readonly BuiltinProviderDefinition[] 
     builtIn: true,
     requiresSecret: true,
     capabilities: ["model3d"],
-    baseUrl: "https://api.meshy.ai/openapi/v1",
+    baseUrl: "https://api.meshy.ai/openapi/v2",
     model3dProtocol: "meshy-3d",
     llmModels: [],
     imageModels: [],
     speechModels: [],
-    model3dModels: ["meshy-6", "meshy-7", "meshy-t2.5"],
+    model3dModels: ["latest", "meshy-t2.5"],
     stageCapabilities: NON_LLM_STAGE_CAPABILITIES,
   },
   {
@@ -822,7 +822,7 @@ export function resolveMediaCapabilitiesStatus(params: {
         ? model3dProtocol === "voxa-3d-mcp"
           ? ["textured"]
           : model3dProtocol === "meshy-3d"
-            ? ["meshy-6"]
+            ? ["latest"]
             : ["v3.0-20250812"]
         : rawModel3dModels,
       model3dProtocol,

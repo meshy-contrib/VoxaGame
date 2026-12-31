@@ -11,6 +11,14 @@ import {
   type ConfiguredStageProviderCandidate,
 } from "./provider-registry.js";
 
+it("offers current Meshy geometry models on the v2 endpoint", () => {
+  expect(BUILTIN_PROVIDER_DEFINITIONS.find((provider) => provider.id === "meshy")).toMatchObject({
+    baseUrl: "https://api.meshy.ai/openapi/v2",
+    model3dProtocol: "meshy-3d",
+    model3dModels: ["latest", "meshy-t2.5"],
+  });
+});
+
 describe("Wave 3C — Provider Stage Capabilities Matrix & Stage Selector", () => {
   it("declares schema-valid ProviderStageCapabilities for every built-in provider", () => {
     expect(BUILTIN_PROVIDER_DEFINITIONS.length).toBeGreaterThan(0);
